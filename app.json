@@ -1,0 +1,34 @@
+{
+  "expo": {
+    "name": "Memory Match Pro",
+    "slug": "memory-match-pro",
+    "version": "2.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.htdke12.memorymatchpro",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#0f172a"
+      },
+      "package": "com.htdke12.memorymatchpro"
+    },
+    "plugins": [
+      "expo-status-bar",
+      [
+        "react-native-google-mobile-ads",
+        {}
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "beaecc3d-09cf-4917-ba44-a82469d5efa8"
+      }
+    }
+  }
+}
