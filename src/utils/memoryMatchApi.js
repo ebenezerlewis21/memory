@@ -1,12 +1,4 @@
-const LOCAL_BACKEND_URL = 'http://localhost:8080';
-const DEPLOYED_BACKEND_URL = 'https://seven-card-server-dev.onrender.com';
-const isLocalWebHost = globalThis.location?.hostname === 'localhost'
-  || globalThis.location?.hostname === '127.0.0.1';
-
-const API_BASE_URL = (
-  process.env.EXPO_PUBLIC_BACKEND_BASE_URL
-  || (isLocalWebHost ? LOCAL_BACKEND_URL : DEPLOYED_BACKEND_URL)
-).replace(/\/+$/, '');
+const API_BASE_URL = (process.env.EXPO_PUBLIC_API_URL || '').replace(/\/+$/, '');
 
 async function request(path, options = {}) {
   const timeoutMs = options.timeoutMs || 45000;
