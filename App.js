@@ -31,8 +31,15 @@ import { MainMenu } from './src/components/MainMenu';
 import GoogleAdMobBanner from './src/components/GoogleAdMobBanner';
 import { showSponsorInterstitial } from './src/utils/sponsorAd';
 import { MemoryMultiplayerScreen } from './src/components/MemoryMultiplayerScreen';
+import { WinOverlay } from './src/components/WinOverlay';
+import { StreakOverlay } from './src/components/StreakOverlay';
+import { ProgressBar } from './src/components/ProgressBar';
+import { MatchFlyer } from './src/components/MatchFlyer';
+import { TurnGlow } from './src/components/TurnGlow';
 import { registerPlayerName } from './src/utils/playerNameApi';
 import { updateMemoryRank } from './src/utils/memoryRankApi';
+
+const WIN_POINTS = 10;
 
 function MemoryGameApp() {
   const { width, height } = useWindowDimensions();
@@ -55,11 +62,20 @@ function MemoryGameApp() {
   const [localPlayers, setLocalPlayers] = useState([]);
   const [activeLocalPlayer, setActiveLocalPlayer] = useState(0);
   const [localScores, setLocalScores] = useState([]);
+  const [cpuPoints, setCpuPoints] = useState([0, 0, 0, 0]);
+  const cpuPointsRef = useRef([0, 0, 0, 0]);
+  const streakRef = useRef({ owner: null, count: 0 });
+  const [streak, setStreak] = useState(null);
+  const [flight, setFlight] = useState(null);
+  const boardLayoutRef = useRef(null);
+  const statsLayoutRef = useRef(null);
+  const cardLayoutsRef = useRef([]);
   const [playerName, setPlayerName] = useState('');
   const [nameDraft, setNameDraft] = useState('');
   const [nameError, setNameError] = useState('');
   const [isSavingName, setIsSavingName] = useState(false);
   const [showNameModal, setShowNameModal] = useState(false);
+  const [nameFailed, setNameFailed] = useState(false);
   const [multiplayerConfig, setMultiplayerConfig] = useState(null);
   const [hoveredControl, setHoveredControl] = useState(null);
   const [gameplayDarkMode, setGameplayDarkMode] = useState(false);
@@ -87,6 +103,7 @@ function MemoryGameApp() {
     powerUpCharges,
     powerUpUsed,
     usePowerUp,
+    grantPowerUp,
     hydrateStorage,
     toggleTheme,
     toggleSound,
@@ -95,13 +112,18 @@ function MemoryGameApp() {
     setSoloLevelEnabled,
     setTimedLevelEnabled,
     setCpuLevelEnabled,
+    setPointsMode,
+    declareWin,
+    guestRankClaim,
+    offerGuestRank,
+    clearGuestRankClaim,
     checkCpuLevel,
     restartGame,
     tickTimer,
     flipCard,
   } = useGameStore();
 
-  const theme = screen === 'game' && gameplayDarkMode
+  const theme = (screen === 'game' || screen === 'multiplayer') && gameplayDarkMode
     ? DARK_GAME_THEME
     : THEMES[themeMode];
   const gridSize = DIFFICULTIES[difficulty].gridSize;
@@ -117,6 +139,23 @@ function MemoryGameApp() {
           ? 12
           : 11;
   const gridMoveBonus = difficulty === '6x6' ? 6 : difficulty === '8x8' ? 12 : 0;
+  const cpuCount = { '4x4': 1, '6x6': 2, '8x8': 3 }[difficulty] || 1;
+  const scoreCards = gameMode === 'local' && localPlayers.length > 0
+    ? localPlayers.map((name, index) => ({
+        name,
+        score: localScores[index] ?? 0,
+        isActive: activeLocalPlayer === index,
+      }))
+    : gameMode === 'cpu'
+      ? [
+          { name: 'You', score: cpuPoints[0], isActive: !isCpuTurn },
+          ...Array.from({ length: cpuCount }, (_, i) => ({
+            name: cpuCount > 1 ? `CPU ${i + 1}` : 'CPU',
+            score: cpuPoints[i + 1],
+            isActive: isCpuTurn && activeCpu === i + 1,
+          })),
+        ]
+      : null;
   const soloMoveLimit = baseSoloMoveLimit + gridMoveBonus;
   const displayedMoves = gameMode === 'solo'
     ? Math.max(0, soloMoveLimit - moves)
@@ -152,13 +191,6 @@ function MemoryGameApp() {
     lastPlayedOutcome.current = 'lose';
     if (!soundEnabled) return;
     playSound('lose', soundEnabled);
-    try {
-      Speech.speak('You lose', {
-        language: 'en-US',
-        pitch: 0.9,
-        rate: 0.9,
-      });
-    } catch (_) {}
   }, [gameOutcome, soundEnabled]);
 
   const outcomeAnimatedStyle = {
@@ -278,17 +310,36 @@ function MemoryGameApp() {
 
       setTimeout(() => {
         const result = flipCard(pair[1]);
-        if (result === 'win') setCpuWon(true);
 
-        if (result === 'match' || result === 'win') {
+        if (result === 'match' || result === 'clear') {
+          bumpStreak(`cpu${opponentNumber}`);
+          launchFlyer(opponentNumber);
+          const points = addCpuPoint(opponentNumber);
+          if (points >= WIN_POINTS) {
+            setCpuWon(true);
+            declareWin();
+            setIsCpuTurn(false);
+            setCpuTurnPending(false);
+            return;
+          }
+
+          if (result === 'clear') {
+            setIsCpuTurn(false);
+            setCpuTurnPending(false);
+            setActiveCpu(1);
+            handleBoardCleared();
+            return;
+          }
+
           setTimeout(() => runCpuOpponent(opponentNumber), 700);
           return;
         }
 
         if (result === 'mismatch') {
+          resetStreak();
           setTimeout(() => {
-            if (difficulty === '8x8' && opponentNumber === 1) {
-              runCpuOpponent(2);
+            if (opponentNumber < cpuCount) {
+              runCpuOpponent(opponentNumber + 1);
             } else {
               setIsCpuTurn(false);
               setCpuTurnPending(false);
@@ -322,6 +373,71 @@ function MemoryGameApp() {
   const boardDimension = Math.min(maxBoardWidth, maxBoardHeight);
   const cardSize = Math.floor(boardDimension / gridSize) - 6;
 
+  const resetCpuPoints = () => {
+    cpuPointsRef.current = [0, 0, 0, 0];
+    setCpuPoints([0, 0, 0, 0]);
+  };
+
+  const bumpStreak = (owner) => {
+    const current = streakRef.current;
+    const count = current.owner === owner ? current.count + 1 : 1;
+    streakRef.current = { owner, count };
+    if (count >= 2) setStreak({ id: `${Date.now()}`, count });
+  };
+
+  const resetStreak = () => {
+    streakRef.current = { owner: null, count: 0 };
+  };
+
+  const launchFlyer = (playerIndex) => {
+    const board = boardLayoutRef.current;
+    const stats = statsLayoutRef.current;
+    const card = cardLayoutsRef.current[playerIndex];
+    if (!board || !stats || !card) return;
+    setFlight({
+      id: `${Date.now()}`,
+      from: { x: board.x + board.width / 2, y: board.y + board.height / 2 },
+      to: { x: stats.x + card.x + card.width / 2, y: stats.y + card.y + card.height * 0.75 },
+    });
+  };
+
+  const addCpuPoint = (index) => {
+    const next = [...cpuPointsRef.current];
+    next[index] += 1;
+    cpuPointsRef.current = next;
+    setCpuPoints(next);
+    return next[index];
+  };
+
+  const finishPointsGame = (playerWon) => {
+    declareWin();
+    if (playerWon) {
+      playSound('win', soundEnabled);
+      if (gameMode === 'cpu') checkCpuLevel();
+    }
+  };
+
+  // Board cleared with nobody at the target: show a sponsor ad, then reshuffle and keep the points.
+  const handleBoardCleared = () => {
+    if (restartInProgress.current) return;
+    restartInProgress.current = true;
+    setIsRestarting(true);
+
+    showSponsorInterstitial(() => {
+      resetBoardKeepPoints();
+      restartInProgress.current = false;
+      setIsRestarting(false);
+    });
+  };
+
+  const resetBoardKeepPoints = () => {
+    restartGame();
+    setPowerPeekIndex(null);
+    setIsCpuTurn(false);
+    setCpuTurnPending(false);
+    setActiveCpu(1);
+  };
+
   const selectGameMode = (mode, boardDifficulty, boardCategory, selectedCpuDifficulty = 'medium', playerNames = []) => {
     if (mode === 'online') {
       setGameMode(mode);
@@ -345,6 +461,9 @@ function MemoryGameApp() {
     setGameplayDarkMode(false);
     setLocalPlayers(mode === 'local' ? playerNames : []);
     setLocalScores(mode === 'local' ? playerNames.map(() => 0) : []);
+    resetCpuPoints();
+    resetStreak();
+    setPointsMode(mode === 'local' || mode === 'cpu');
     restartGame();
     setPowerPeekIndex(null);
     setScreen('game');
@@ -388,17 +507,33 @@ function MemoryGameApp() {
       playSound('win', soundEnabled);
     }
 
-    if (gameMode === 'cpu' && result === 'win') {
-      checkCpuLevel();
+    if (result === 'match' || result === 'clear') {
+      let reachedTarget = false;
+      if (gameMode === 'local') {
+        bumpStreak(`local${activeLocalPlayer}`);
+        launchFlyer(activeLocalPlayer);
+        const nextScore = (localScores[activeLocalPlayer] ?? 0) + 1;
+        reachedTarget = nextScore >= WIN_POINTS;
+        setLocalScores((current) => {
+          const next = [...current];
+          next[activeLocalPlayer] = nextScore;
+          return next;
+        });
+      } else if (gameMode === 'cpu') {
+        bumpStreak('player');
+        launchFlyer(0);
+        reachedTarget = addCpuPoint(0) >= WIN_POINTS;
+        setCpuTurnPending(false);
+      }
+
+      if (reachedTarget) {
+        finishPointsGame(true);
+      } else if (result === 'clear') {
+        handleBoardCleared();
+      }
     }
 
-    if (gameMode === 'local' && result === 'match') {
-      setLocalScores((current) => {
-        const next = [...current];
-        next[activeLocalPlayer] = (next[activeLocalPlayer] ?? 0) + 1;
-        return next;
-      });
-    }
+    if (result === 'mismatch') resetStreak();
 
     if (gameMode === 'local' && result === 'mismatch') {
       setTimeout(() => {
@@ -411,10 +546,6 @@ function MemoryGameApp() {
         setCpuTurnPending(true);
       }, 750);
     }
-
-    if (gameMode === 'cpu' && result === 'match') {
-      setCpuTurnPending(false);
-    }
   };
 
   const restartGameNow = () => {
@@ -424,6 +555,9 @@ function MemoryGameApp() {
     setCpuWon(false);
     setIsCpuTurn(false);
     setCpuTurnPending(false);
+    resetCpuPoints();
+    setLocalScores(localPlayers.map(() => 0));
+    setActiveLocalPlayer(0);
     if (gameMode === 'timed') setTimeRemaining(timedTimeLimit);
   };
 
@@ -440,14 +574,34 @@ function MemoryGameApp() {
   };
 
   const increaseOnlineLevel = async () => {
+    grantPowerUp();
     setOnlineLevel((currentLevel) => {
       const nextLevel = currentLevel + 1;
       AsyncStorage.setItem('@memory_online_level_v1', String(nextLevel)).catch(() => {});
 
-      const name = playerName?.trim() || 'Player';
-      updateMemoryRank(name, 'online', nextLevel).catch(() => {});
+      const name = playerName?.trim();
+      if (name) {
+        updateMemoryRank(name, 'online', nextLevel).catch(() => {});
+      } else {
+        offerGuestRank('online', nextLevel);
+      }
       return nextLevel;
     });
+  };
+
+  useEffect(() => {
+    if (guestRankClaim && !playerName && !showNameModal && screen !== 'multiplayer') {
+      setNameError('');
+      setNameFailed(false);
+      setShowNameModal(true);
+    }
+  }, [guestRankClaim, playerName, showNameModal, screen]);
+
+  const continueAsGuest = () => {
+    clearGuestRankClaim();
+    setNameFailed(false);
+    setNameError('');
+    setShowNameModal(false);
   };
 
   const submitPlayerName = async () => {
@@ -456,20 +610,73 @@ function MemoryGameApp() {
 
     setIsSavingName(true);
     setNameError('');
+    setNameFailed(false);
     try {
       await registerPlayerName(trimmedName);
       await AsyncStorage.setItem('@memory_player_name_v1', trimmedName).catch(() => {});
       setPlayerName(trimmedName);
       setNameDraft(trimmedName);
       setShowNameModal(false);
+      if (guestRankClaim) {
+        updateMemoryRank(trimmedName, guestRankClaim.boardGrid, guestRankClaim.level).catch(() => {});
+        clearGuestRankClaim();
+      }
     } catch (error) {
-      setNameError(error.code === 'DUPLICATE_NAME'
+      const duplicate = error.code === 'DUPLICATE_NAME';
+      setNameFailed(!duplicate);
+      setNameError(duplicate
         ? 'Name already exists'
         : error.message || 'Could not save your name. Check your connection and try again.');
     } finally {
       setIsSavingName(false);
     }
   };
+
+  const topLocalScore = Math.max(0, ...localScores);
+  const localWinners = localPlayers.filter((_, index) => (localScores[index] ?? 0) === topLocalScore);
+  const winOverlayTie = gameMode === 'local' && localWinners.length > 1;
+  const winOverlayName = gameMode === 'local'
+    ? localWinners.join(' & ')
+    : playerName || 'You';
+
+  const quickToggles = (
+    <View style={[styles.iconActions, width < 390 && styles.iconActionsCompact]}>
+      <TouchableOpacity
+        onPress={toggleSound}
+        onHoverIn={() => setHoveredControl('sound')}
+        onHoverOut={() => setHoveredControl(null)}
+        style={[styles.iconBtn, width < 390 && styles.iconBtnCompact, { backgroundColor: theme.surface, transform: [{ scale: hoveredControl === 'sound' ? 1.12 : 1 }] }]}
+      >
+        <Text style={styles.iconText}>{soundEnabled ? '🔊' : '🔇'}</Text>
+      </TouchableOpacity>
+      <TouchableOpacity
+        onPress={toggleHaptics}
+        onHoverIn={() => setHoveredControl('haptics')}
+        onHoverOut={() => setHoveredControl(null)}
+        style={[styles.iconBtn, width < 390 && styles.iconBtnCompact, { backgroundColor: theme.surface, transform: [{ scale: hoveredControl === 'haptics' ? 1.12 : 1 }] }]}
+      >
+        <Text style={styles.iconText}>{hapticsEnabled ? '📳' : '📴'}</Text>
+      </TouchableOpacity>
+      <TouchableOpacity
+        onPress={() => setGameplayDarkMode((current) => !current)}
+        onHoverIn={() => setHoveredControl('theme')}
+        onHoverOut={() => setHoveredControl(null)}
+        style={[styles.iconBtn, width < 390 && styles.iconBtnCompact, { backgroundColor: theme.surface, transform: [{ scale: hoveredControl === 'theme' ? 1.12 : 1 }] }]}
+      >
+        <Text style={styles.iconText}>
+          {gameplayDarkMode ? '🌗' : '☀️'}
+        </Text>
+      </TouchableOpacity>
+      <TouchableOpacity
+        onPress={() => setLeaderboardVisible(true)}
+        onHoverIn={() => setHoveredControl('leaderboard')}
+        onHoverOut={() => setHoveredControl(null)}
+        style={[styles.iconBtn, width < 390 && styles.iconBtnCompact, { backgroundColor: theme.surface, transform: [{ scale: hoveredControl === 'leaderboard' ? 1.12 : 1 }] }]}
+      >
+        <Text style={styles.iconText}>🏆</Text>
+      </TouchableOpacity>
+    </View>
+  );
 
   return (
     <SafeAreaView
@@ -482,19 +689,36 @@ function MemoryGameApp() {
         },
       ]}
     >
-      <StatusBar style={screen === 'game' && gameplayDarkMode ? 'light' : 'dark'} />
+      <StatusBar style={(screen === 'game' || screen === 'multiplayer') && gameplayDarkMode ? 'light' : 'dark'} />
 
       {screen === 'menu' && !showLaunchIntro ? (
         <MainMenu theme={theme} onSelectMode={selectGameMode} soloLevel={soloLevel} timedLevel={timedLevel} cpuLevel={cpuLevel} onlineLevel={onlineLevel} playerName={playerName} />
       ) : screen === 'multiplayer' && multiplayerConfig ? (
+        <>
         <MemoryMultiplayerScreen
+          headerRight={quickToggles}
+          soundEnabled={soundEnabled}
           theme={theme}
           boardGrid={multiplayerConfig.boardGrid}
           boardCategory={multiplayerConfig.boardCategory}
           playerName={playerName}
           onExit={openMenu}
           onWin={increaseOnlineLevel}
+          powerUpCharges={powerUpCharges}
+          onUsePowerUp={() => {
+            const used = usePowerUp();
+            if (used) useGameStore.setState({ powerUpUsed: false });
+            return used;
+          }}
         />
+        <LeaderboardModal
+          visible={leaderboardVisible}
+          onClose={() => setLeaderboardVisible(false)}
+          theme={theme}
+          gameMode="online"
+          boardGrid={multiplayerConfig.boardGrid}
+        />
+        </>
       ) : screen === 'game' ? (
         <>
       {/* Top Bar: Title & Quick Toggles */}
@@ -507,47 +731,46 @@ function MemoryGameApp() {
         >
           <Text style={[styles.backIcon, { color: theme.text }]}>‹</Text>
         </TouchableOpacity>
-        <View style={[styles.iconActions, width < 390 && styles.iconActionsCompact]}>
-          <TouchableOpacity
-            onPress={toggleSound}
-            onHoverIn={() => setHoveredControl('sound')}
-            onHoverOut={() => setHoveredControl(null)}
-            style={[styles.iconBtn, width < 390 && styles.iconBtnCompact, { backgroundColor: theme.surface, transform: [{ scale: hoveredControl === 'sound' ? 1.12 : 1 }] }]}
-          >
-            <Text style={styles.iconText}>{soundEnabled ? '🔊' : '🔇'}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={toggleHaptics}
-            onHoverIn={() => setHoveredControl('haptics')}
-            onHoverOut={() => setHoveredControl(null)}
-            style={[styles.iconBtn, width < 390 && styles.iconBtnCompact, { backgroundColor: theme.surface, transform: [{ scale: hoveredControl === 'haptics' ? 1.12 : 1 }] }]}
-          >
-            <Text style={styles.iconText}>{hapticsEnabled ? '📳' : '📴'}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => setGameplayDarkMode((current) => !current)}
-            onHoverIn={() => setHoveredControl('theme')}
-            onHoverOut={() => setHoveredControl(null)}
-            style={[styles.iconBtn, width < 390 && styles.iconBtnCompact, { backgroundColor: theme.surface, transform: [{ scale: hoveredControl === 'theme' ? 1.12 : 1 }] }]}
-          >
-            <Text style={styles.iconText}>
-              {gameplayDarkMode ? '🌗' : '☀️'}
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => setLeaderboardVisible(true)}
-            onHoverIn={() => setHoveredControl('leaderboard')}
-            onHoverOut={() => setHoveredControl(null)}
-            style={[styles.iconBtn, width < 390 && styles.iconBtnCompact, { backgroundColor: theme.surface, transform: [{ scale: hoveredControl === 'leaderboard' ? 1.12 : 1 }] }]}
-          >
-            <Text style={styles.iconText}>🏆</Text>
-          </TouchableOpacity>
-        </View>
+        {quickToggles}
       </View>
 
       {/* Stats Strip: Moves, Timer, Best Score */}
       <View style={styles.gameContent}>
-      <View style={styles.statsRow}>
+      <View style={styles.statsRow} onLayout={(event) => { statsLayoutRef.current = event.nativeEvent.layout; }}>
+        {scoreCards ? scoreCards.map(({ name, score, isActive }, index) => {
+          return (
+            <View
+              key={`${name}-${index}`}
+              onLayout={(event) => { cardLayoutsRef.current[index] = event.nativeEvent.layout; }}
+              style={[
+                styles.statCard,
+                {
+                  backgroundColor: theme.background,
+                  borderColor: theme.border,
+                },
+              ]}
+            >
+              {isActive && <TurnGlow />}
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                style={[styles.statLabel, { color: isActive ? theme.text : theme.textSecondary }]}
+              >
+                {name}
+              </Text>
+              <ProgressBar
+                progress={Math.min(score / WIN_POINTS, 1)}
+                color="#22c55e"
+                trackColor="rgba(128,128,128,0.35)"
+                startLabel={String(score)}
+                endLabel={String(WIN_POINTS)}
+                labelColor={isActive ? theme.text : theme.textSecondary}
+                delay={600}
+              />
+            </View>
+          );
+        }) : (
+        <>
         <View
           style={[
             styles.statCard,
@@ -558,8 +781,22 @@ function MemoryGameApp() {
             {gameMode === 'solo' ? 'MOVES LEFT' : 'MOVES'}
           </Text>
           <Text style={[styles.statValue, { color: theme.text }]}>{displayedMoves}</Text>
+          {gameMode === 'solo' && (
+            <View style={styles.movesBar}>
+              <ProgressBar
+                progress={soloMoveLimit > 0 ? Math.min(displayedMoves / soloMoveLimit, 1) : 0}
+                color={displayedMoves / soloMoveLimit <= 0.25 ? '#ef4444' : '#22c55e'}
+                trackColor="rgba(128,128,128,0.35)"
+                startLabel="0"
+                endLabel={String(displayedMoves)}
+                labelColor={theme.textSecondary}
+              />
+            </View>
+          )}
         </View>
 
+        {gameMode !== 'solo' && (
+        <>
         <View
           style={[
             styles.statCard,
@@ -589,49 +826,15 @@ function MemoryGameApp() {
             {gameMode === 'solo' ? soloLevel : gameMode === 'timed' ? timedLevel : gameMode === 'cpu' ? cpuLevel : (currentBest ? `${currentBest.moves}m` : '--')}
           </Text>
         </View>
+        </>
+        )}
+        </>
+        )}
       </View>
-
-      {gameMode === 'local' && localPlayers.length > 0 && (
-        <View style={styles.localPlayersRow}>
-          {localPlayers.map((name, index) => (
-            <View
-              key={`${name}-${index}`}
-              style={[
-                styles.localPlayerCard,
-                {
-                  backgroundColor: activeLocalPlayer === index ? theme.primary : theme.surface,
-                  borderColor: activeLocalPlayer === index ? theme.primary : theme.border,
-                },
-              ]}
-            >
-              <Text
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                style={[styles.localPlayerName, { color: activeLocalPlayer === index ? theme.primaryText : theme.text }]}
-              >
-                {name}
-              </Text>
-              <Text style={[styles.localPlayerScore, { color: activeLocalPlayer === index ? theme.primaryText : theme.accent }]}
-              >
-                {localScores[index] ?? 0}
-              </Text>
-            </View>
-          ))}
-        </View>
-      )}
-
-      {gameMode === 'cpu' && (
-        <View style={[styles.cpuTurnBanner, { backgroundColor: isCpuTurn ? theme.primary : theme.surface }] }>
-          <Text style={[styles.cpuTurnText, { color: isCpuTurn ? theme.primaryText : theme.textSecondary }]}>
-            {isCpuTurn
-              ? `${difficulty === '8x8' ? `CPU ${activeCpu}` : 'CPU'} (${cpuDifficulty}) is choosing...`
-              : 'Your turn'}
-          </Text>
-        </View>
-      )}
 
       {/* Game Board */}
       <View
+        onLayout={(event) => { boardLayoutRef.current = event.nativeEvent.layout; }}
         style={[
           styles.board,
           {
@@ -651,31 +854,42 @@ function MemoryGameApp() {
             onPress={() => handleCardPress(index)}
           />
         ))}
+        {gameMode !== 'online' && gameMode !== 'solo' && gameMode !== 'timed' && (
+          <StreakOverlay streak={streak} soundEnabled={soundEnabled} />
+        )}
       </View>
+      <MatchFlyer flight={flight} />
       </View>
 
       {/* Win Banner */}
-      {gameOutcome === 'win' && (
-        <Animated.View style={[styles.winBanner, { backgroundColor: theme.accent }, outcomeAnimatedStyle]}>
-          <Text style={styles.outcomeIcon}>🏆</Text>
-          <Text style={styles.winTitle}>
-            {gameMode === 'local' ? 'MATCH COMPLETE!' : 'YOU WIN!'}
-          </Text>
-          <Text style={styles.winSub}>
-            Completed in {moves} moves ({formatTime(elapsedSeconds)})
-          </Text>
-        </Animated.View>
-      )}
+      <WinOverlay
+        visible={gameOutcome === 'win'}
+        name={winOverlayName}
+        label={gameMode === 'local' ? (winOverlayTie ? 'It\'s a tie!' : 'wins the match!') : 'You win!'}
+        detail={`Completed in ${moves} moves (${formatTime(elapsedSeconds)})`}
+        theme={theme}
+        buttons={[
+          { text: isRestarting ? 'Loading sponsor ad...' : 'Play Again', onPress: restartSelectedGame },
+          { text: 'Back to Menu', onPress: openMenu, secondary: true },
+        ]}
+        onRequestClose={openMenu}
+      />
 
-      {gameOutcome === 'lose' && (
-        <Animated.View style={[styles.winBanner, { backgroundColor: theme.danger }, outcomeAnimatedStyle]}>
-          <Text style={styles.outcomeIcon}>😢</Text>
-          <Text style={styles.winTitle}>YOU LOSE!</Text>
-          <Text style={styles.winSub}>
-            {cpuWon ? 'Game over: the CPU cleared the board' : timedFailed ? "Game over: time's up" : 'Game over: moves exhausted'}
-          </Text>
-        </Animated.View>
-      )}
+      <WinOverlay
+        visible={gameOutcome === 'lose'}
+        icon="😢"
+        confetti={false}
+        name="YOU LOSE!"
+        label={cpuWon ? `The CPU reached ${WIN_POINTS} points` : timedFailed ? "Time's up" : 'Moves exhausted'}
+        labelColor="#f87171"
+        detail={`${moves} moves (${formatTime(elapsedSeconds)})`}
+        theme={theme}
+        buttons={[
+          { text: isRestarting ? 'Loading sponsor ad...' : 'Try Again', onPress: restartSelectedGame },
+          { text: 'Back to Menu', onPress: openMenu, secondary: true },
+        ]}
+        onRequestClose={openMenu}
+      />
 
       <View style={styles.gameFooter}>
         <TouchableOpacity
@@ -692,6 +906,7 @@ function MemoryGameApp() {
           </Text>
         </TouchableOpacity>
 
+        {gameMode !== 'local' && (
         <TouchableOpacity
           disabled={isRestarting}
           onHoverIn={() => setHoveredControl('restart')}
@@ -703,6 +918,7 @@ function MemoryGameApp() {
             {isRestarting ? 'Loading sponsor ad...' : 'Restart Game'}
           </Text>
         </TouchableOpacity>
+        )}
         <GoogleAdMobBanner />
       </View>
 
@@ -726,8 +942,12 @@ function MemoryGameApp() {
         >
           <View style={[styles.nameModalCard, { backgroundColor: theme.modalCard, borderColor: theme.modalCardBorder }]}
           >
-            <Text style={[styles.nameModalTitle, { color: theme.modalText }]}>Welcome, Player</Text>
-            <Text style={[styles.nameModalSubtitle, { color: theme.modalText }]}>Enter your name to begin</Text>
+            <Text style={[styles.nameModalTitle, { color: theme.modalText }]}>
+              {guestRankClaim ? 'You made the top 10!' : 'Welcome, Player'}
+            </Text>
+            <Text style={[styles.nameModalSubtitle, { color: theme.modalText }]}>
+              {guestRankClaim ? 'Enter your name to claim your rank' : 'Enter your name to begin'}
+            </Text>
             <TextInput
               value={nameDraft}
               onChangeText={(value) => {
@@ -756,9 +976,20 @@ function MemoryGameApp() {
               onPress={submitPlayerName}
             >
               <Text style={[styles.nameModalButtonText, { color: theme.modalText }]}>
-                {isSavingName ? 'Checking...' : 'Continue'}
+                {isSavingName ? 'Checking...' : nameFailed ? 'Try Again' : 'Continue'}
               </Text>
             </TouchableOpacity>
+            {(nameFailed || guestRankClaim) && (
+              <TouchableOpacity
+                disabled={isSavingName}
+                style={[styles.nameModalButton, { backgroundColor: 'transparent', borderColor: theme.modalCardBorder }]}
+                onPress={continueAsGuest}
+              >
+                <Text style={[styles.nameModalButtonText, { color: theme.modalText }]}>
+                  {guestRankClaim ? 'Not now' : 'Continue as Guest'}
+                </Text>
+              </TouchableOpacity>
+            )}
           </View>
         </View>
       </Modal>
@@ -934,6 +1165,10 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
     letterSpacing: 0.8,
+  },
+  movesBar: {
+    alignSelf: 'stretch',
+    paddingHorizontal: 8,
   },
   statValue: {
     fontSize: 18,

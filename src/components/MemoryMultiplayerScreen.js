@@ -5,6 +5,13 @@ import { MemoryCard } from './MemoryCard';
 import { BOARD_TYPES } from '../constants/cardImages';
 import { DIFFICULTIES } from '../store/useGameStore';
 import { flipMemoryCard, getMemoryMatch, joinMemoryMatch, leaveMemoryMatch, resolveMemoryMismatch } from '../utils/memoryMatchApi';
+import GoogleAdMobBanner from './GoogleAdMobBanner';
+import { WinOverlay } from './WinOverlay';
+import { playSound } from '../utils/feedback';
+import { StreakOverlay } from './StreakOverlay';
+import { showSponsorInterstitial } from '../utils/sponsorAd';
+import { ProgressBar } from './ProgressBar';
+import { TurnGlow } from './TurnGlow';
 
 function shuffle(items) {
   const copy = [...items];
@@ -32,8 +39,11 @@ function buildDeck(boardGrid, boardCategory) {
   return { deck, boardCategory: selectedCategory };
 }
 
-export function MemoryMultiplayerScreen({ theme, boardGrid, boardCategory, playerName, onExit, onWin }) {
+export function MemoryMultiplayerScreen({ theme, boardGrid, boardCategory, playerName, onExit, onWin, headerRight, powerUpCharges = 0, onUsePowerUp, soundEnabled = true }) {
   const { width, height } = useWindowDimensions();
+  const [peekIndex, setPeekIndex] = useState(null);
+  const [peekUsed, setPeekUsed] = useState(false);
+  const peekTimer = useRef(null);
   const [match, setMatch] = useState(null);
   const [playerId, setPlayerId] = useState(null);
   const [error, setError] = useState('');
@@ -105,6 +115,46 @@ export function MemoryMultiplayerScreen({ theme, boardGrid, boardCategory, playe
 
   const mismatchKey = match?.flippedIndices?.join('-') || '';
 
+  const prevMatchRef = useRef(null);
+  const streakRef = useRef({ player: null, count: 0 });
+  const [streak, setStreak] = useState(null);
+  useEffect(() => {
+    if (!match) return;
+    const prev = prevMatchRef.current;
+    prevMatchRef.current = {
+      matchId: match.matchId,
+      flipped: match.flippedIndices.length,
+      matched: match.matchedIndices.length,
+      gameOver: !!match.gameOver,
+      activePlayerId: match.activePlayerId,
+    };
+    if (!prev || prev.matchId !== match.matchId) {
+      streakRef.current = { player: null, count: 0 };
+      return;
+    }
+    const newPairs = Math.floor((match.matchedIndices.length - prev.matched) / 2);
+    if (prev.matched > 0 && match.matchedIndices.length === 0 && !match.gameOver) {
+      showSponsorInterstitial(() => {});
+    }
+    if (newPairs > 0) {
+      const owner = prev.activePlayerId;
+      const count = (streakRef.current.player === owner ? streakRef.current.count : 0) + newPairs;
+      streakRef.current = { player: owner, count };
+      if (count >= 2 && !match.gameOver) setStreak({ id: `${Date.now()}`, count });
+    } else if (prev.flipped === 2 && match.flippedIndices.length === 0) {
+      streakRef.current = { player: null, count: 0 };
+    }
+    if (match.gameOver && !prev.gameOver) {
+      playSound(match.winnerPlayerId === playerId ? 'win' : 'lose', soundEnabled);
+    } else if (match.matchedIndices.length > prev.matched) {
+      playSound('match', soundEnabled);
+    } else if (match.flippedIndices.length > prev.flipped) {
+      playSound('flip', soundEnabled);
+    } else if (prev.flipped === 2 && match.flippedIndices.length === 0) {
+      playSound('mismatch', soundEnabled);
+    }
+  }, [match, playerId, soundEnabled]);
+
   useEffect(() => {
     if (
       match?.status === 'IN_PROGRESS'
@@ -162,6 +212,31 @@ export function MemoryMultiplayerScreen({ theme, boardGrid, boardCategory, playe
     onExit();
   };
 
+  useEffect(() => () => {
+    if (peekTimer.current) clearTimeout(peekTimer.current);
+  }, []);
+
+  const canPeek = !!match
+    && match.status === 'IN_PROGRESS'
+    && !match.gameOver
+    && startingCountdown === null
+    && match.activePlayerId === playerId
+    && match.flippedIndices.length === 0
+    && !peekUsed
+    && peekIndex === null
+    && powerUpCharges > 0;
+
+  const activatePeek = () => {
+    if (!canPeek) return;
+    const hidden = match.deck
+      .map((_, index) => index)
+      .filter((index) => !match.matchedIndices.includes(index));
+    if (!hidden.length || !onUsePowerUp?.()) return;
+    setPeekUsed(true);
+    setPeekIndex(hidden[Math.floor(Math.random() * hidden.length)]);
+    peekTimer.current = setTimeout(() => setPeekIndex(null), 1200);
+  };
+
   const handleFlip = async (index) => {
     if (!match || match.status !== 'IN_PROGRESS' || match.gameOver) return;
     if (match.activePlayerId !== playerId) return;
@@ -171,6 +246,7 @@ export function MemoryMultiplayerScreen({ theme, boardGrid, boardCategory, playe
   };
 
   const activeBoardGrid = match?.boardGrid || boardGrid;
+  const winnerName = match?.players?.find((player) => player.playerId === match.winnerPlayerId)?.playerName;
   const gridSize = DIFFICULTIES[activeBoardGrid]?.gridSize || 4;
   const boardDimension = Math.min(width - 24, height * 0.58, 460);
   const cardSize = Math.floor(boardDimension / gridSize) - 6;
@@ -179,13 +255,22 @@ export function MemoryMultiplayerScreen({ theme, boardGrid, boardCategory, playe
 
   return (
     <View style={styles.container}>
-      {!joining && match?.status === 'IN_PROGRESS' && startingCountdown === null ? (
-        <View style={styles.header}>
-          <TouchableOpacity onPress={exitMatch}><Text style={[styles.exit, { color: theme.danger }]}>Exit</Text></TouchableOpacity>
-          <Text style={[styles.title, { color: theme.text }]}>Online Match</Text>
-          <Text style={[styles.grid, { color: theme.primary }]}>{DIFFICULTIES[activeBoardGrid]?.label}</Text>
-        </View>
-      ) : null}
+      <View style={styles.header}>
+        <TouchableOpacity onPress={exitMatch} style={[styles.backButton, { backgroundColor: theme.surface }]}>
+          <Text style={[styles.backIcon, { color: theme.text }]}>‹</Text>
+        </TouchableOpacity>
+        {headerRight}
+      </View>
+
+      <WinOverlay
+        visible={!!match?.gameOver}
+        name={winnerName || 'Draw'}
+        label={winnerName ? (match?.winnerPlayerId === playerId ? 'You win!' : 'wins the match!') : "It's a tie!"}
+        detail={match?.winnerPlayerId === playerId ? '🎁 Free Peek power-up earned!' : undefined}
+        theme={theme}
+        buttons={[{ text: 'Back to Menu', onPress: exitMatch }]}
+        onRequestClose={exitMatch}
+      />
 
       {error ? <Text style={[styles.error, { color: theme.danger }]}>{error}</Text> : null}
 
@@ -237,14 +322,32 @@ export function MemoryMultiplayerScreen({ theme, boardGrid, boardCategory, playe
       {!joining && match?.status !== 'WAITING' && match?.status !== 'READY' && startingCountdown === null ? (
         <ScrollView contentContainerStyle={styles.game}>
           <View style={styles.scoreRow}>
-            {match?.players.map((player) => (
-              <View key={player.playerId} style={[styles.scoreCard, { borderColor: theme.border, backgroundColor: theme.surface }]}>
-                <Text style={[styles.scoreName, { color: theme.text }]} numberOfLines={1}>{player.playerName}</Text>
-                <Text style={[styles.scoreValue, { color: theme.primary }]}>{match.scores[player.playerId] || 0}</Text>
-              </View>
-            ))}
+            {match?.players.map((player) => {
+              const isActive = match.activePlayerId === player.playerId && !match.gameOver;
+              const score = match.scores[player.playerId] || 0;
+              const totalPairs = 10;
+              return (
+                <View key={player.playerId} style={[styles.scoreCard, { borderColor: theme.border, backgroundColor: theme.background }]}>
+                  {isActive && <TurnGlow />}
+                  <Text
+                    style={[styles.scoreName, { color: isActive ? theme.text : theme.textSecondary }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                  >
+                    {player.playerName}
+                  </Text>
+                  <ProgressBar
+                    progress={Math.min(score / totalPairs, 1)}
+                    color="#22c55e"
+                    trackColor="rgba(128,128,128,0.35)"
+                    startLabel={String(score)}
+                    endLabel={String(totalPairs)}
+                    labelColor={isActive ? theme.text : theme.textSecondary}
+                  />
+                </View>
+              );
+            })}
           </View>
-          <Text style={[styles.message, { color: theme.textSecondary }]}>{match?.message}</Text>
           {match?.gameOver ? (
             <TouchableOpacity style={[styles.startButton, { backgroundColor: theme.primary }]} onPress={exitMatch}>
               <Text style={[styles.startText, { color: theme.primaryText }]}>Back to Menu</Text>
@@ -260,7 +363,7 @@ export function MemoryMultiplayerScreen({ theme, boardGrid, boardCategory, playe
                   key={`${card.pairId}-${index}`}
                   symbol={card.symbol}
                   source={playingCard?.source}
-                  isFlipped={match.flippedIndices.includes(index)}
+                  isFlipped={match.flippedIndices.includes(index) || peekIndex === index}
                   isMatched={match.matchedIndices.includes(index)}
                   onPress={() => handleFlip(index)}
                   size={cardSize}
@@ -268,9 +371,25 @@ export function MemoryMultiplayerScreen({ theme, boardGrid, boardCategory, playe
                 />
               );
             })}
+            <StreakOverlay streak={streak} soundEnabled={soundEnabled} />
           </View>
         </ScrollView>
       ) : null}
+
+      {!joining && match && match.status !== 'WAITING' && match.status !== 'READY' && startingCountdown === null ? (
+        <TouchableOpacity
+          disabled={!canPeek}
+          onPress={activatePeek}
+          style={[styles.powerUpButton, { opacity: canPeek || peekIndex !== null ? 1 : 0.45 }]}
+        >
+          <Text style={styles.powerUpIcon}>👁️</Text>
+          <Text style={styles.powerUpText}>
+            {peekUsed ? 'Used this match' : powerUpCharges > 0 ? `Peek ×${powerUpCharges}` : 'No power-up'}
+          </Text>
+        </TouchableOpacity>
+      ) : null}
+
+      <GoogleAdMobBanner />
     </View>
   );
 }
@@ -278,10 +397,9 @@ export function MemoryMultiplayerScreen({ theme, boardGrid, boardCategory, playe
 const styles = StyleSheet.create({
   container: { flex: 1, width: '100%', backgroundColor: 'transparent' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
-  header: { height: 54, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  exit: { fontWeight: '800', fontSize: 14 },
-  title: { fontSize: 18, fontWeight: '900' },
-  grid: { fontWeight: '900' },
+  header: { width: '100%', maxWidth: 460, alignSelf: 'center', paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  backButton: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  backIcon: { fontSize: 30, lineHeight: 32 },
   error: { textAlign: 'center', fontWeight: '700', paddingHorizontal: 12 },
   lobbyBackdrop: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 20 },
   lobbyCard: {
@@ -307,10 +425,12 @@ const styles = StyleSheet.create({
   player: { fontSize: 16, marginVertical: 4, fontWeight: '700' },
   startButton: { marginTop: 18, borderRadius: 12, paddingHorizontal: 28, paddingVertical: 14 },
   startText: { fontWeight: '900', fontSize: 16 },
-  game: { alignItems: 'center', paddingBottom: 24 },
-  scoreRow: { flexDirection: 'row', gap: 8, marginBottom: 4 },
-  scoreCard: { minWidth: 110, borderWidth: 1, borderRadius: 10, padding: 8, alignItems: 'center' },
-  scoreName: { maxWidth: 100, fontWeight: '800' },
-  scoreValue: { fontSize: 20, fontWeight: '900' },
+  game: { alignItems: 'center', paddingBottom: 12 },
+  powerUpButton: { alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8, paddingHorizontal: 16, marginVertical: 6, borderRadius: 20, borderWidth: 2, borderColor: '#38241d', backgroundColor: '#f59e0b' },
+  powerUpIcon: { fontSize: 20 },
+  powerUpText: { color: '#38241d', fontSize: 12, fontWeight: '900' },
+  scoreRow: { flexDirection: 'row', gap: 10, marginBottom: 4, width: '100%', maxWidth: 460 },
+  scoreCard: { flex: 1, borderWidth: 2, borderRadius: 12, paddingVertical: 8, alignItems: 'center' },
+  scoreName: { fontSize: 10, fontWeight: '700', letterSpacing: 0.8 },
   board: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', marginTop: 8 },
 });

@@ -46,6 +46,7 @@ export function showSponsorInterstitial(onComplete) {
           if (timeoutId) clearTimeout(timeoutId);
           timeoutId = null;
           Promise.resolve(ad.show()).catch(finish);
+          timeoutId = setTimeout(finish, 90000);
         }),
         ad.addAdEventListener(AdEventType.CLOSED, finish),
         ad.addAdEventListener(AdEventType.ERROR, finish)

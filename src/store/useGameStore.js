@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { BOARD_TYPES } from '../constants/cardImages';
 import { playSound, triggerHaptic } from '../utils/feedback';
-import { updateMemoryRank } from '../utils/memoryRankApi';
+import { updateMemoryRank, getMemoryTopTen } from '../utils/memoryRankApi';
 
 const STORAGE_KEYS = {
   LEADERBOARD: '@memory_game_leaderboard_v2',
@@ -98,6 +98,7 @@ export const useGameStore = create((set, get) => ({
   timedLevelEnabled: false,
   cpuLevel: 1,
   cpuLevelEnabled: false,
+  pointsMode: false,
   powerUpProgress: 0,
   powerUpCharges: 0,
   powerUpUsed: false,
@@ -192,6 +193,14 @@ export const useGameStore = create((set, get) => ({
 
   setCpuLevelEnabled: (enabled) => set({ cpuLevelEnabled: enabled }),
 
+  // In points mode a cleared board does not end the game; the first to the target score wins.
+  setPointsMode: (enabled) => set({ pointsMode: enabled }),
+
+  declareWin: () => {
+    set({ gameWon: true, isTimerRunning: false, flippedIndices: [], isChecking: false });
+    triggerHaptic('win', get().hapticsEnabled);
+  },
+
   setDifficulty: (difficultyKey, selectedBoardType = 'random') => {
     if (!DIFFICULTIES[difficultyKey]) return;
     const nextBoard = buildDeck(difficultyKey, selectedBoardType);
@@ -248,6 +257,26 @@ export const useGameStore = create((set, get) => ({
       await AsyncStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify({ ...settings, ...next }));
     } catch (_) {}
     return earnedCharge;
+  },
+
+  guestRankClaim: null,
+
+  offerGuestRank: async (boardGrid, level) => {
+    try {
+      const top = await getMemoryTopTen(boardGrid);
+      const qualifies = !Array.isArray(top)
+        || top.length < 10
+        || level > Math.min(...top.map((entry) => entry.level));
+      if (qualifies) set({ guestRankClaim: { boardGrid, level } });
+    } catch (_) {}
+  },
+
+  clearGuestRankClaim: () => set({ guestRankClaim: null }),
+
+  grantPowerUp: () => {
+    const powerUpCharges = get().powerUpCharges + 1;
+    set({ powerUpCharges });
+    get().persistSettings({ powerUpCharges });
   },
 
   usePowerUp: () => {
@@ -310,7 +339,8 @@ export const useGameStore = create((set, get) => ({
 
       if (isMatch) {
         const nextMatched = [...matchedIndices, firstIdx, secondIdx];
-        const won = nextMatched.length === cards.length;
+        const cleared = nextMatched.length === cards.length;
+        const won = cleared && !get().pointsMode;
 
         set({
           matchedIndices: nextMatched,
@@ -319,6 +349,12 @@ export const useGameStore = create((set, get) => ({
           gameWon: won,
           isTimerRunning: !won,
         });
+
+        if (cleared && !won) {
+          playSound('match', soundEnabled);
+          triggerHaptic('match', hapticsEnabled);
+          return 'clear';
+        }
 
         if (won) {
           triggerHaptic('win', hapticsEnabled);
@@ -375,6 +411,8 @@ export const useGameStore = create((set, get) => ({
         const playerName = (await AsyncStorage.getItem('@memory_player_name_v1'))?.trim();
         if (playerName) {
           await updateMemoryRank(playerName, difficulty, nextLevel);
+        } else {
+          get().offerGuestRank(difficulty, nextLevel);
         }
       } catch (_) {}
     }

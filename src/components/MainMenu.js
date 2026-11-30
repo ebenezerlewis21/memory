@@ -11,6 +11,7 @@ import {
   Pressable,
 } from 'react-native';
 import GoogleAdMobBanner from './GoogleAdMobBanner';
+import { AnimatedSetupIcon } from './AnimatedSetupIcon';
 import { BOARD_TYPES } from '../constants/cardImages';
 import { useGameStore } from '../store/useGameStore';
 import { watchRewardedAd } from '../utils/watchRewardedAd';
@@ -38,7 +39,7 @@ const GAME_MODES = [
     id: 'local',
     icon: 'Ⅱ',
     title: 'Player vs Player',
-    description: 'Two to four players, one device',
+    description: 'Two or three players, one device',
   },
   {
     id: 'online',
@@ -47,6 +48,9 @@ const GAME_MODES = [
     description: 'Challenge players around the world',
   },
 ];
+
+const LOCAL_GRID_BY_PLAYERS = { 2: '4x4', 3: '6x6' };
+const CPU_GRID_BY_COUNT = { 1: '4x4', 2: '6x6', 3: '8x8' };
 
 export function MainMenu({ theme, onSelectMode, soloLevel = 1, timedLevel = 1, cpuLevel = 1, onlineLevel = 1, playerName = '' }) {
   const isLevelCategoryUnlocked = (categoryId) => {
@@ -120,6 +124,7 @@ export function MainMenu({ theme, onSelectMode, soloLevel = 1, timedLevel = 1, c
   const { powerUpProgress, powerUpCharges, recordRewardedAd } = useGameStore();
   const [cpuDifficulty, setCpuDifficulty] = useState('medium');
   const [playerCount, setPlayerCount] = useState(2);
+  const [cpuCount, setCpuCount] = useState(1);
   const [playerNames, setPlayerNames] = useState(['Player 1', 'Player 2', 'Player 3', 'Player 4']);
   const [pendingSetup, setPendingSetup] = useState(null);
   const [selectedGrid, setSelectedGrid] = useState(null);
@@ -155,18 +160,19 @@ export function MainMenu({ theme, onSelectMode, soloLevel = 1, timedLevel = 1, c
     setSelectedCategory(null);
     setCpuDifficulty('medium');
     setPlayerCount(2);
-    setSelectedGrid(null);
+    setSelectedGrid(modeId === 'local' ? LOCAL_GRID_BY_PLAYERS[2] : modeId === 'cpu' ? CPU_GRID_BY_COUNT[1] : null);
+    setCpuCount(1);
     setPendingMode(modeId);
   };
 
-  const startSelectedGame = () => {
+  const startSelectedGame = (categoryOverride) => {
     if (pendingMode === 'online') {
       onSelectMode('online', '4x4', 'random', 'medium', []);
       setPendingMode(null);
       return;
     }
 
-    let categoryId = selectedCategory;
+    let categoryId = categoryOverride ?? selectedCategory;
     if (categoryId === 'random') {
       const enabledCategories = Object.keys(BOARD_TYPES)
         .filter((id) => isLevelCategoryUnlocked(id));
@@ -320,9 +326,100 @@ export function MainMenu({ theme, onSelectMode, soloLevel = 1, timedLevel = 1, c
           >
             <Pressable onPress={() => {}}>
             <View style={styles.modalIconHeader}>
-              <Text style={[styles.modalHeaderIcon, { color: theme.modalText }]}>▦</Text>
+              <AnimatedSetupIcon />
             </View>
 
+            {pendingMode === 'local' && (
+              <>
+                <Text style={[styles.modalSubtitle, styles.sizeSubtitle, { color: theme.modalText }]}>Players</Text>
+                <View style={styles.difficultyOptions}>
+                  {[2, 3].map((count) => {
+                    const countLocked = !isLevelGridUnlocked(LOCAL_GRID_BY_PLAYERS[count]);
+                    return (
+                      <TouchableOpacity
+                        key={count}
+                        activeOpacity={0.8}
+                        disabled={countLocked}
+                        style={[styles.difficultyOption, {
+                          borderColor: playerCount === count ? '#38241d' : theme.modalCardBorder,
+                          borderWidth: playerCount === count ? 4 : 2,
+                          backgroundColor: playerCount === count ? '#f3c29f' : theme.modalButton,
+                          opacity: countLocked ? 0.42 : 1,
+                          transform: [{ scale: playerCount === count ? 1.04 : hoveredKey === `players-${count}` ? 1.06 : 1 }],
+                        }]}
+                        onPress={() => {
+                          setPlayerCount(count);
+                          setSelectedGrid(LOCAL_GRID_BY_PLAYERS[count]);
+                        }}
+                        {...hoverProps(`players-${count}`)}
+                      >
+                        <Text style={[styles.difficultyLabel, { color: theme.modalText }]}>
+                          {countLocked ? `${count} 🔒` : `${count} Players`}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </>
+            )}
+
+            {pendingMode === 'cpu' && (
+              <>
+                <Text style={[styles.modalSubtitle, styles.sizeSubtitle, { color: theme.modalText }]}>Number of CPUs</Text>
+                <View style={styles.difficultyOptions}>
+                  {[1, 2, 3].map((count) => {
+                    const countLocked = !isLevelGridUnlocked(CPU_GRID_BY_COUNT[count]);
+                    return (
+                      <TouchableOpacity
+                        key={count}
+                        activeOpacity={0.8}
+                        disabled={countLocked}
+                        style={[styles.difficultyOption, {
+                          borderColor: cpuCount === count ? '#38241d' : theme.modalCardBorder,
+                          borderWidth: cpuCount === count ? 4 : 2,
+                          backgroundColor: cpuCount === count ? '#f3c29f' : theme.modalButton,
+                          opacity: countLocked ? 0.42 : 1,
+                          transform: [{ scale: cpuCount === count ? 1.04 : hoveredKey === `cpus-${count}` ? 1.06 : 1 }],
+                        }]}
+                        onPress={() => {
+                          setCpuCount(count);
+                          setSelectedGrid(CPU_GRID_BY_COUNT[count]);
+                        }}
+                        {...hoverProps(`cpus-${count}`)}
+                      >
+                        <Text style={[styles.difficultyLabel, { color: theme.modalText }]}>
+                          {countLocked ? `${count} 🔒` : `${count} CPU${count > 1 ? 's' : ''}`}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <Text style={[styles.modalSubtitle, styles.sizeSubtitle, { color: theme.modalText }]}>CPU difficulty</Text>
+                <View style={styles.difficultyOptions}>
+                  {['easy', 'medium', 'hard'].map((level) => (
+                    <TouchableOpacity
+                      key={level}
+                      activeOpacity={0.8}
+                      style={[styles.difficultyOption, {
+                        borderColor: cpuDifficulty === level ? '#38241d' : theme.modalCardBorder,
+                        borderWidth: cpuDifficulty === level ? 4 : 2,
+                        backgroundColor: cpuDifficulty === level ? '#f3c29f' : theme.modalButton,
+                        transform: [{ scale: cpuDifficulty === level ? 1.04 : hoveredKey === `difficulty-${level}` ? 1.06 : 1 }],
+                      }]}
+                      onPress={() => setCpuDifficulty(level)}
+                      {...hoverProps(`difficulty-${level}`)}
+                    >
+                      <Text style={[styles.difficultyLabel, { color: theme.modalText }]}>
+                        {level === 'medium' ? 'Normal' : level[0].toUpperCase() + level.slice(1)}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </>
+            )}
+
+            {pendingMode !== 'local' && pendingMode !== 'cpu' && (
             <View style={styles.boardOptions}>
               {[
                 { id: '4x4', label: '4×4', icon: '▦', detail: '8 pairs' },
@@ -360,6 +457,7 @@ export function MainMenu({ theme, onSelectMode, soloLevel = 1, timedLevel = 1, c
                 );
               })}
             </View>
+            )}
 
             {selectedGrid && (
               <>
@@ -400,7 +498,10 @@ export function MainMenu({ theme, onSelectMode, soloLevel = 1, timedLevel = 1, c
                     opacity: categoryLocked ? 0.42 : 1,
                     transform: [{ scale: selectedCategory === category.id ? 1.04 : hoveredKey === `category-${category.id}` ? 1.06 : 1 }],
                   }]}
-                  onPress={() => setSelectedCategory(category.id)}
+                  onPress={() => {
+                    setSelectedCategory(category.id);
+                    if (['cpu', 'solo', 'timed', 'local'].includes(pendingMode)) startSelectedGame(category.id);
+                  }}
                   {...hoverProps(`category-${category.id}`)}
                 >
                   <Text style={[styles.categoryIcon, { color: theme.modalText }]}>{category.icon}</Text>
@@ -412,60 +513,10 @@ export function MainMenu({ theme, onSelectMode, soloLevel = 1, timedLevel = 1, c
               })}
             </View>
 
-            {pendingMode === 'local' && (
-              <>
-                <Text style={[styles.modalSubtitle, styles.sizeSubtitle, { color: theme.modalText }]}>Players</Text>
-                <View style={styles.difficultyOptions}>
-                  {[2, 3, 4].map((count) => (
-                    <TouchableOpacity
-                      key={count}
-                      activeOpacity={0.8}
-                      style={[styles.difficultyOption, {
-                        borderColor: playerCount === count ? '#38241d' : theme.modalCardBorder,
-                        borderWidth: playerCount === count ? 4 : 2,
-                        backgroundColor: playerCount === count ? '#f3c29f' : theme.modalButton,
-                        transform: [{ scale: playerCount === count ? 1.04 : hoveredKey === `players-${count}` ? 1.06 : 1 }],
-                      }]}
-                      onPress={() => setPlayerCount(count)}
-                      {...hoverProps(`players-${count}`)}
-                    >
-                      <Text style={[styles.difficultyLabel, { color: theme.modalText }]}>{count} Players</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-
-              </>
-            )}
-
-            {pendingMode === 'cpu' && selectedCategory !== null && (
-              <>
-                <Text style={[styles.modalSubtitle, styles.sizeSubtitle, { color: theme.modalText }]}>CPU difficulty</Text>
-                <View style={styles.difficultyOptions}>
-                  {['easy', 'medium', 'hard'].map((level) => (
-                    <TouchableOpacity
-                      key={level}
-                      activeOpacity={0.8}
-                      style={[styles.difficultyOption, {
-                        borderColor: cpuDifficulty === level ? '#38241d' : theme.modalCardBorder,
-                        borderWidth: cpuDifficulty === level ? 4 : 2,
-                        backgroundColor: cpuDifficulty === level ? '#f3c29f' : theme.modalButton,
-                        transform: [{ scale: cpuDifficulty === level ? 1.04 : hoveredKey === `difficulty-${level}` ? 1.06 : 1 }],
-                      }]}
-                      onPress={() => setCpuDifficulty(level)}
-                      {...hoverProps(`difficulty-${level}`)}
-                    >
-                      <Text style={[styles.difficultyLabel, { color: theme.modalText }]}>
-                        {level === 'medium' ? 'Normal' : level[0].toUpperCase() + level.slice(1)}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              </>
-            )}
-            {selectedCategory !== null && (
+            {selectedCategory !== null && !['cpu', 'solo', 'timed', 'local'].includes(pendingMode) && (
               <TouchableOpacity
                 style={[styles.startButton, { backgroundColor: theme.modalButton, borderColor: theme.modalCardBorder, alignSelf: 'center', marginTop: 16, transform: [{ scale: hoveredKey === 'start-game' ? 1.06 : 1 }] }]}
-                onPress={startSelectedGame}
+                onPress={() => startSelectedGame()}
                 {...hoverProps('start-game')}
               >
                 <Text style={[styles.startButtonText, { color: theme.modalText }]}>Start Game</Text>

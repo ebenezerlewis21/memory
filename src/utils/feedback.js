@@ -6,6 +6,7 @@ const soundSources = {
   match: require('../../assets/sounds/match.wav'),
   mismatch: require('../../assets/sounds/mismatch.wav'),
   win: require('../../assets/sounds/win.wav'),
+  money: require('../../assets/sounds/money.wav'),
   lose: require('../../assets/sounds/mismatch.wav'),
 };
 let audioModule = null;
